@@ -77,7 +77,7 @@ pip install geni-mcp-server   # or: uvx geni-mcp-server
 
 1. Launch a Chromium with a persistent profile and remote debugging:
    ```bash
-   geni-auth-browser            # default account, debug port 9229
+   geni-auth-browser            # default account, random debug port (recorded in the browser profile)
    ```
 2. Log into www.geni.com in that window.
 3. Copy the cookies into the MCP store, either with the `save_session_from_browser` tool or:

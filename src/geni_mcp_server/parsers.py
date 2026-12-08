@@ -127,6 +127,10 @@ def parse_profile_page(html: str, url: str) -> dict[str, Any]:
                         profile["added_on"] = _text(td).split(" on ", 1)[-1] if " on " in (_text(td) or "") else None
                 case _:
                     profile[key] = _text(td)
+    # "Place of Burial:" is its own plain-text row; expose it as burial.place like the other events.
+    if pob := profile.get("place_of_burial"):
+        burial = profile.setdefault("burial", {"date": None, "date_iso": None, "place": None})
+        burial["place"] = burial.get("place") or pob
     profile["family"] = family
     profile["matches"] = parse_profile_matches(soup)
     return profile
@@ -362,11 +366,20 @@ def parse_inconsistencies_page(html: str) -> dict[str, Any]:
         label, count = (m.group(1), int(m.group(2))) if (m := _COUNT_RE.match(_text(button) or "")) else (_text(button), None)
         all_rows = group.find_all(class_="inconsistency-row")
         rows = [parse_inconsistency_row(r, type_) for r in all_rows if _INCONSISTENCY_ID_RE.match(r.get("id", ""))]
-        # Pagination offset as the page JS computes it: hidden placeholders count as data-hidden-count rows.
-        offset = sum(int(r.get("data-hidden-count") or 1) for r in all_rows)
+        offset = _rows_consumed(all_rows)
         types.append({"type": type_, "label": label, "count": count, "loaded": len(rows), "offset": offset})
         items += rows
     return {"summary": _text(count_el), "types": types, "inconsistencies": items}
+
+
+def _rows_consumed(rows: list[Tag]) -> int:
+    """Pagination offset as the page JS computes it: hidden placeholders count as data-hidden-count rows."""
+    return sum(int(r.get("data-hidden-count") or 1) for r in rows)
+
+
+def inconsistency_rows_consumed(html: str) -> int:
+    """How far a `/inconsistencies/for_types` fragment advances the offset (visible rows + hidden placeholders)."""
+    return _rows_consumed(BeautifulSoup(html, "html.parser").find_all(class_="inconsistency-row"))
 
 
 def parse_inconsistency_rows(html: str, type_: str) -> list[dict[str, Any]]:

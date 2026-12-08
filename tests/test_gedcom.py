@@ -1,4 +1,5 @@
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -136,3 +137,29 @@ async def test_export_gedcom_not_found_after_grace_raises(api: GeniAPI, http: Fa
     http.responses = [FakeResponse(200, NOT_FOUND)]
     with pytest.raises(ToolError, match="neither ready nor in progress: Your GEDCOM file is not found"):
         await api.export_gedcom("100", "forest", str(root), task_id="55")
+
+
+async def test_export_gedcom_refuses_linked_output_file(api: GeniAPI, http: FakeHTTP, root: Path,
+                                                        tmp_path_factory) -> None:
+    target = tmp_path_factory.mktemp("outside") / "victim.txt"
+    target.write_text("keep me")
+    try:
+        os.symlink(target, root / "geni-100-forest-55.ged")
+    except OSError:
+        pytest.skip("symlinks need privileges on this Windows setup")
+    dl = Binary(200, "", {"content-type": "application/octet-stream"})
+    dl.body = _zip(GED)
+    http.responses = [FakeResponse(200, READY), FakeResponse(200, REQUEST_DL), dl]
+    with pytest.raises(ToolError, match="is a link"):
+        await api.export_gedcom("100", "forest", str(root), task_id="55")
+    assert target.read_text() == "keep me"
+
+
+async def test_export_gedcom_replaces_existing_file(api: GeniAPI, http: FakeHTTP, root: Path) -> None:
+    (root / "geni-100-forest-55.ged").write_bytes(b"old")
+    dl = Binary(200, "", {"content-type": "application/octet-stream"})
+    dl.body = _zip(GED)
+    http.responses = [FakeResponse(200, READY), FakeResponse(200, REQUEST_DL), dl]
+    out = await api.export_gedcom("100", "forest", str(root), task_id="55")
+    assert Path(out["path"]).read_bytes() == GED
+    assert [p.name for p in root.iterdir() if p.name.startswith(".geni-")] == []  # no temp file left behind

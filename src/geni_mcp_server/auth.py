@@ -17,7 +17,7 @@ import websockets
 from curl_cffi import requests as curl_requests
 from yarl import URL
 
-from geni_mcp_server.auth_browser import BASE_DIR
+from geni_mcp_server.auth_browser import BASE_DIR, devtools_port
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +83,14 @@ async def _cdp_get_all_cookies(port: int) -> list[dict]:
                 return msg.get("result", {}).get("cookies", [])
 
 
-async def extract_session_from_browser_async(account: str, port: int) -> dict:
-    """Copy the geni.com cookies out of the Chromium launched by geni-auth-browser."""
+async def extract_session_from_browser_async(account: str, port: int | None = None) -> dict:
+    """Copy the geni.com cookies out of the Chromium launched by geni-auth-browser. `port=None` = the port that
+    browser recorded in its profile's DevToolsActivePort (it picks a random one)."""
+    if port is None:
+        try:
+            port = devtools_port(account)
+        except FileNotFoundError as e:
+            raise GeniNoSession(str(e)) from e
     cookies = [
         {k: c[k] for k in ("name", "value", "domain", "path", "expires")}
         for c in await _cdp_get_all_cookies(port)
@@ -108,7 +114,7 @@ async def extract_session_from_browser_async(account: str, port: int) -> dict:
     return {"account": account, "num_cookies": len(cookies), "cookie_names": sorted(c["name"] for c in cookies)}
 
 
-def extract_session_from_browser(account: str, port: int) -> dict:
+def extract_session_from_browser(account: str, port: int | None = None) -> dict:
     """Sync wrapper — CLI only; fails inside a running event loop."""
     return asyncio.run(extract_session_from_browser_async(account, port))
 
