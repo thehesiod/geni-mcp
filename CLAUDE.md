@@ -67,7 +67,8 @@ tests/             — offline (mocked HTTP, synthetic fixtures in tests/fixture
   title is in its own `<tr>` before `tr.source-list-grid-row`.
 - `get_text(" ")` pads inline tags ("conflict ."); `_text()` glues punctuation back.
 - Windows: curl_cffi warns "Proactor event loop does not implement add_reader" and adds a selector thread — harmless.
-- Not published yet: GitHub thehesiod/geni-mcp, PyPI `geni-mcp-server`, MCP Registry `io.github.thehesiod/geni` are
+- Public on GitHub (https://github.com/thehesiod/geni-mcp, history starts clean 2026-12-07 — keep PII in `private/`).
+  Not published yet: PyPI `geni-mcp-server`, MCP Registry `io.github.thehesiod/geni` are
   prepared (pyproject, server.json, publish.yml, README `mcp-name:` line) — **ask the owner before pushing/publishing**.
   Release flow is the same as aa-mcp (bump pyproject + server.json, bare-semver tag).
 
