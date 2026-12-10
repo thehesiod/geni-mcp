@@ -10,6 +10,7 @@ import logging
 import os
 import io
 import re
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any, Literal, TypedDict
 
 from bs4 import BeautifulSoup
 from curl_cffi.requests import Response
+from curl_cffi.requests.exceptions import RequestException
 from mcp.server.mcpserver.exceptions import ToolError
 from tenacity import (AsyncRetrying, RetryError, retry_if_exception_type, retry_if_result, stop_after_attempt,
                       stop_after_delay, wait_fixed)
@@ -25,6 +27,7 @@ from yarl import URL
 from geni_mcp_server.client import GeniClient, GeniHTTPError, GeniNotFound, GeniPermissionDenied
 from geni_mcp_server.forms import FormNotFound, HtmlForm, diff_forms, parse_form
 from geni_mcp_server.parsers import (
+    inconsistency_rows_consumed,
     DATE_PARTS,
     EVENTS,
     LOCATION_PARTS,
@@ -443,11 +446,13 @@ class GeniAPI:
                 if profile_id:
                     params["id"] = profile_id
                 _, frag = await self.client.get("/inconsistencies/for_types", params=params)
-                if not (rows := parse_inconsistency_rows(frag, t["type"])):
+                # The offset counts hidden placeholders (data-hidden-count rows each) like the page JS does.
+                if not (consumed := inconsistency_rows_consumed(frag)):
                     break
+                rows = parse_inconsistency_rows(frag, t["type"])
                 data["inconsistencies"] += rows
                 t["loaded"] += len(rows)
-                t["offset"] += len(rows)
+                t["offset"] += consumed
 
     async def inconsistencies(self, group: str, types: list[str] | None, load_all: bool) -> dict[str, Any]:
         """Account-wide Consistency Checker (`/inconsistencies`)."""
@@ -633,11 +638,13 @@ class GeniAPI:
                 break
 
             items += more["items"]
-            next_page = more["next_page"] if more["next_page"] != next_page else next_page + 1
+            # A continuation fragment may carry no next-page marker; keep counting while items remain.
+            next_page = more["next_page"] if more["next_page"] not in (None, next_page) else next_page + 1
         selected = [i for i in items
                     if (profile_id is None or i["profile_id"] == profile_id)
                     and (source_type is None or (i["source_type"] or "").casefold() == source_type.casefold())]
-        return {"total_pending": total, "listed": len(items), "items": selected}
+        return {"total_pending": total, "listed": len(items), "complete": total is None or len(items) >= total,
+                "items": selected}
 
     @staticmethod
     def _review_path(queue_id: str) -> str:
@@ -750,8 +757,13 @@ class GeniAPI:
 
         result = plan | {"saved": True}
         if action == "reject" or plan["changes"]:
-            resp = await self.client.post_form(before.action, after.pairs)
-            self.client.invalidate_form(path)
+            try:
+                resp = await self.client.post_form(before.action, after.pairs)
+            finally:
+                # The save may have changed the profile even if its response was lost, so both cached forms are
+                # stale; a burial-place edit posting the old Edit Basics form back would undo what was accepted.
+                self.client.invalidate_form(path)
+                self.client.invalidate_form(f"/profile/edit_basics/{review['profile_id']}")
             if resp.status_code not in (200, 302, 303):
                 raise GeniHTTPError(f"Source Assistant save failed (HTTP {resp.status_code}): "
                                     f"{_form_errors(resp.text)}")
@@ -1248,7 +1260,7 @@ class GeniAPI:
         elif not data.lstrip(b"\xef\xbb\xbf").startswith(b"0 HEAD"):
             raise GeniHTTPError(f"download is neither a zip nor a GEDCOM: {data[:120]!r}")
         path = folder / f"geni-{profile_id}-{scope}-{task_id}.ged"
-        path.write_bytes(data)
+        _replace_file(path, data)
         records = _GED_RECORD_RE.findall(data.decode("utf-8-sig", errors="replace"))
         indi, fam = records.count("INDI"), records.count("FAM")
         result |= {"status": "ready", "path": str(path), "size_bytes": len(data), "indi": indi, "fam": fam}
@@ -1340,6 +1352,9 @@ class GeniAPI:
                                           relationship_modifier=relationship_modifier, locale="en-US", dry_run=False)
         placeholder_id = created["profile_id"]
         parent_union = union if union != "-1" else created["new_union_id"]
+        recovery = (f"Placeholder {placeholder_id} was added as a child of {parent_id}; don't retry (that adds another "
+                    f"placeholder) — check or finish in the UI: https://www.geni.com/merge/compare/{child_id}"
+                    f"?to={placeholder_id}")
         try:
             compare = await self.merge_compare(child_id, placeholder_id)
             if not (merge_path := compare["merge_path"]):
@@ -1348,10 +1363,8 @@ class GeniAPI:
                 raise ToolError(f"unexpected merge target on Geni's compare page: {merge_path}")
             resp = await self.client.post_form(merge_path, [("authenticity_token", await self.client.csrf_token()),
                                                             ("return", "")])
-        except (ToolError, GeniHTTPError) as e:
-            raise ToolError(f"placeholder {placeholder_id} was added as a child of {parent_id}, but merging it into "
-                            f"{child_id} failed: {e}. Finish in the UI: https://www.geni.com/merge/compare/{child_id}"
-                            f"?to={placeholder_id}") from e
+        except (ToolError, GeniHTTPError, RequestException) as e:
+            raise ToolError(f"merging placeholder {placeholder_id} into {child_id} failed: {e}. {recovery}") from e
         location = resp.headers.get("location")
         result = plan | {"saved": True, "placeholder_id": placeholder_id, "parent_union_id": parent_union,
                          "merge": {"endpoint": f"POST {merge_path}", "status": resp.status_code, "redirect": location,
@@ -1359,12 +1372,16 @@ class GeniAPI:
         if location and "/merge/resolve" in location:
             result["merge"]["data_conflicts"] = f"Geni asks to resolve data conflicts: https://www.geni.com{location}"
 
-        after = await self.deletable_relationships(child_id)
+        try:
+            after = await self.deletable_relationships(child_id)
+        except (ToolError, GeniHTTPError, RequestException) as e:
+            raise ToolError(f"the merge was POSTed (HTTP {resp.status_code} → {location}) but re-reading {child_id}'s "
+                            f"links failed: {e}. {recovery}") from e
         now = [c for c in after["connections"] if c["role"] == "child"]
         if parent_union not in {c["union_id"] for c in now}:
             raise GeniHTTPError(f"Geni answered HTTP {resp.status_code} → {location} but {child_id} is not yet linked to "
                                 f"union {parent_union} (merge may be pending another manager's approval). "
-                                f"Its connections: {after['connections']}")
+                                f"Its connections: {after['connections']}. {recovery}")
         return result | {"parents_now": now}
 
     @staticmethod
@@ -1389,6 +1406,22 @@ class GeniAPI:
             f"Pass union_id explicitly for relationship={relationship!r} — existing unions: {choices.get(group)} "
             f"('-1' = new union). For a parent, use the existing parent union to add the other parent."
         )
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write `data` to `path` without following a link there: refuse a link, write a fresh temp file beside it
+    (created exclusively, never through a link) and rename it into place."""
+    if path.is_symlink():
+        raise ToolError(f"{path} is a link; refusing to write through it")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        # Covers a failed write or close (e.g. a full disk), not only a failed rename.
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _page_headline(html: str) -> str:

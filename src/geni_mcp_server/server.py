@@ -14,7 +14,7 @@ from geni_mcp_server.auth import (
     extract_session_from_browser_async,
     get_default_account,
 )
-from geni_mcp_server.auth_browser import BASE_DIR, DEFAULT_PORT
+from geni_mcp_server.auth_browser import BASE_DIR
 from geni_mcp_server.client import GeniClient
 from geni_mcp_server.ratelimit import SharedRateLimiter
 
@@ -89,12 +89,13 @@ async def check_auth_status(account: str = "") -> str:
 
 
 @mcp.tool()
-async def save_session_from_browser(account: str = "default", port: int = DEFAULT_PORT) -> str:
+async def save_session_from_browser(account: str = "default", port: int | None = None) -> str:
     """Copy the geni.com session cookies from the Chromium launched by `geni-auth-browser`.
 
     Args:
         account: Account name to save under (default "default").
-        port: Chromium remote-debugging port (default 9229).
+        port: Chromium remote-debugging port. Default: the random port geni-auth-browser recorded in its
+            profile (DevToolsActivePort); pass one only for a browser started with an explicit GENI_AUTH_PORT.
     """
     info = await extract_session_from_browser_async(account, port)
     if (old := _apis.pop(account, None)) is not None:
@@ -818,7 +819,7 @@ def main() -> None:
     if "--extract-session" in sys.argv:
         idx = sys.argv.index("--extract-session")
         account = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else "default"
-        port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else DEFAULT_PORT
+        port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else None
         print(json.dumps(extract_session_from_browser(account, port), indent=2))
         return
 

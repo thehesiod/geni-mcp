@@ -12,6 +12,7 @@ keep a margin under both because the server's clock/window alignment is unknown.
 import asyncio
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,7 +68,11 @@ class SharedRateLimiter:
         return json.loads(text) if text.strip() else {}
 
     def _save(self, state: dict) -> None:
-        self._state_file.write_text(json.dumps(state))
+        """Write a temp file and rename it over the state file (under the lock), so an interrupted write can
+        never leave partial JSON that every later request would fail on."""
+        tmp = self._state_file.with_name(f"{self._state_file.name}.tmp")
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, self._state_file)
 
     def _try_reserve(self, bucket: str) -> None:
         spec = self._buckets[bucket]

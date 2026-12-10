@@ -242,7 +242,31 @@ async def test_review_burial_location_already_set(api: GeniAPI, http: FakeHTTP) 
     assert saved["burial_place"]["unchanged"] is True
     assert [c["url"] for c in http.calls if c["method"] == "POST"] == [
         "https://www.geni.com/source_assistant_queues/update_profile_data?user_id=555001"]
-    http.responses = [FakeResponse(200, SA_REVIEW)]  # review page invalidated by the save
+    # The save invalidates both the review page and the profile's Edit Basics form (its values just changed).
+    http.responses = [FakeResponse(200, SA_REVIEW), FakeResponse(200, stored)]
     with pytest.raises(NoChanges):
         await api.review_source_suggestion("11", "accept", citation_ids=[], allow_living=False, dry_run=True,
                                            burial_location=spec)
+
+
+async def test_source_suggestions_continues_without_next_marker(api: GeniAPI, http: FakeHTTP) -> None:
+    # A continuation fragment carries no next-page marker; while the total says more remain, the next page is read.
+    first = SA_LIST.replace("Showing 2 of 3", "Showing 2 of 4")
+    http.responses = [FakeResponse(200, first), FakeResponse(200, SA_MORE),
+                      FakeResponse(200, _CARD.format(pid=300, qid=14, src="BillionGraves"))]
+    result = await api.source_suggestions()
+    assert (result["listed"], result["complete"]) == (4, True)
+    assert [c["params"]["page"] for c in http.calls[1:]] == ["1", "2"]
+
+
+async def test_review_rereads_basics_before_burial_edit(api: GeniAPI, http: FakeHTTP) -> None:
+    # The Source Assistant save changes the profile, so the burial edit must re-read Edit Basics instead of posting
+    # the stale cached copy back (which would undo the accepted values).
+    spec = {"place_name": "New Cemetery", "city": "Brusque", "state": "Santa Catarina", "country": "Brazil"}
+    http.responses = [FakeResponse(200, SA_REVIEW), FakeResponse(200, BASICS_WITH_BURIAL), FakeResponse(302, ""),
+                      FakeResponse(200, BASICS_WITH_BURIAL), FakeResponse(302, "", {"location": "/people/x/100"})]
+    await api.review_source_suggestion("11", "accept", citation_ids=["503"], allow_living=False, dry_run=False,
+                                       burial_location=spec)
+    urls = [(c["method"], c["url"].split("?")[0]) for c in http.calls]
+    sa_post = urls.index(("POST", "https://www.geni.com/source_assistant_queues/update_profile_data"))
+    assert ("GET", "https://www.geni.com/profile/edit_basics/100") in urls[sa_post:]

@@ -1,5 +1,10 @@
+import json
 import time
 from pathlib import Path
+
+import pytest
+
+from geni_mcp_server import ratelimit
 
 from geni_mcp_server.ratelimit import Bucket, SharedRateLimiter
 
@@ -45,3 +50,16 @@ async def test_block_for_stalls_every_bucket_and_process(tmp_path: Path) -> None
     start = time.monotonic()
     await b.acquire("write")
     assert time.monotonic() - start >= 0.35
+
+
+def test_save_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    limiter = SharedRateLimiter(tmp_path / "ratelimit.json")
+    limiter._save({"read": [1.0]})
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ratelimit.os, "replace", boom)
+    with pytest.raises(OSError):
+        limiter._save({"read": [2.0]})
+    assert json.loads((tmp_path / "ratelimit.json").read_text()) == {"read": [1.0]}  # old state intact

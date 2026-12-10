@@ -14,13 +14,23 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_PORT = 9229
+# 0 = Chromium picks a free port and records it in <profile>/DevToolsActivePort (read by the MCP). The debug port
+# has no authentication, so a fixed, well-known port would make the session easy to grab for other local users.
+DEFAULT_PORT = 0
 BASE_DIR = Path.home() / ".geni-mcp"
 LOGIN_URL = "https://www.geni.com/login"
 
 
 def _profile_dir(account: str) -> Path:
     return BASE_DIR / "chrome-profiles" / account
+
+
+def devtools_port(account: str) -> int:
+    """The debug port the account's geni-auth-browser is listening on, from Chromium's DevToolsActivePort file."""
+    marker = _profile_dir(account) / "DevToolsActivePort"
+    if not marker.exists():
+        raise FileNotFoundError(f"{marker} not found — start geni-auth-browser {account} first")
+    return int(marker.read_text().splitlines()[0])
 
 
 def find_chromium() -> str | None:
@@ -67,7 +77,9 @@ def main() -> int:
         account = args[0]
 
     profile = _profile_dir(account)
-    profile.mkdir(parents=True, exist_ok=True)
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkdir's mode applies only when it creates the folder; tighten profiles made by older versions too.
+    os.chmod(profile, 0o700)
 
     if (chromium := find_chromium()) is None:
         print(
@@ -78,7 +90,7 @@ def main() -> int:
         return 1
 
     print(f"Launching {chromium}")
-    print(f"  --remote-debugging-port={port}")
+    print(f"  --remote-debugging-port={port or 'random (recorded in the profile)'}")
     print(f"  --user-data-dir={profile}")
     print()
     print(f"Log into www.geni.com in the browser window (account profile '{account}'),")

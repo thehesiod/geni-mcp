@@ -114,3 +114,11 @@ def test_parse_profile_matches() -> None:
     assert m["pending"][2]["url"] == "https://www.geni.com/fwd/myheritage?profile_id=402&match_type=smart&src=profile"
     assert "Geni Pro" in m["pending"][0]["details_access"]
     assert parse_profile_page("<html><body></body></html>", "https://www.geni.com/people/x/1")["matches"] is None
+
+
+def test_parse_profile_place_of_burial_row() -> None:
+    page = PROFILE_PAGE.replace("<tr><th>Gender:", "<tr><th>Place of Burial:</th><td>Old Cemetery, Brusque</td></tr>"
+                                                   "<tr><th>Gender:")
+    profile = parse_profile_page(page, "https://www.geni.com/people/x/100")
+    assert profile["burial"]["place"] == "Old Cemetery, Brusque"
+    assert profile["place_of_burial"] == "Old Cemetery, Brusque"

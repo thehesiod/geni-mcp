@@ -87,3 +87,15 @@ async def test_link_existing_child_reports_placeholder_when_merge_blocked(api: G
     with pytest.raises(ToolError, match=r"placeholder 7777 .*Cannot merge this profile with his son.*compare/100\?to=7777"):
         await api.link_existing_child("300", "100", union_id=None, relationship_modifier="bio", dry_run=False)
     assert len([c for c in http.calls if c["method"] == "POST"]) == 1  # no merge POST
+
+
+@pytest.mark.parametrize("last", [FakeResponse(500, "boom"), FakeResponse(200, NO_PARENTS)])
+async def test_link_existing_child_final_check_names_placeholder(api: GeniAPI, http: FakeHTTP, last) -> None:
+    # The placeholder already exists once the merge is POSTed: a failed or negative re-read must still say so.
+    http.responses = [
+        FakeResponse(200, EDIT_BASICS_PAGE), FakeResponse(200, NO_PARENTS), FakeResponse(200, IFS),
+        FakeResponse(200, json.dumps({"text": "OK", "profile_id": 7777, "union_id": 900})),
+        FakeResponse(200, COMPARE_OK), FakeResponse(302, "", {"location": "/people/Anna-Schmidt/100"}), last,
+    ]
+    with pytest.raises(ToolError, match=r"Placeholder 7777 was added .*compare/100\?to=7777"):
+        await api.link_existing_child("300", "100", union_id=None, relationship_modifier="bio", dry_run=False)

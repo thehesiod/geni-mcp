@@ -91,3 +91,17 @@ async def test_ids_are_validated_before_building_urls(api: GeniAPI, http: FakeHT
     with pytest.raises(ToolError, match="numeric"):
         await api.update_basics(bad, {"first_name": "x"}, "en-US", dry_run=True)
     assert http.calls == []
+
+
+HIDDEN_ONLY = ("<div class='template-node-replace inconsistency-row unhideable hide-from-view' data-hidden-count='2'>"
+               "<div class='txt_c template-node' data-template-params='{\"inc_ids\":\"98,99\"}'></div></div>")
+
+
+async def test_load_more_offsets_count_hidden_rows(api: GeniAPI, http: FakeHTTP) -> None:
+    # A "load more" page holding only hidden placeholders still advances the offset (by data-hidden-count) and the
+    # walk goes on to the visible rows after it.
+    http.responses = [FakeResponse(200, INCONSISTENCIES_PAGE), FakeResponse(200, ""), FakeResponse(200, HIDDEN_ONLY),
+                      FakeResponse(200, INCONSISTENCY_MORE)]
+    data = await api.profile_inconsistencies("402", include_sources=False)
+    assert [c["params"]["offset"] for c in http.calls[1:]] == ["1", "2", "4"]
+    assert "23" in {i["id"] for i in data["inconsistencies"]}

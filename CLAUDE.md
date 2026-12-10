@@ -27,7 +27,8 @@ src/geni_mcp_server/
   auth.py          — CDP Network.getAllCookies → ~/.geni-mcp/accounts/<account>/session.json (geni.com / *.geni.com
                      cookies only, 0600; account names ^[A-Za-z0-9_-]{1,64}$); client sends them domain-scoped and
                      refuses redirects off https://(www.)geni.com; ids are validated numeric before URL building
-  auth_browser.py  — geni-auth-browser: Chromium with --remote-debugging-port=9229, profile ~/.geni-mcp/chrome-profiles/<acct>
+  auth_browser.py  — geni-auth-browser: Chromium with a random --remote-debugging-port (0; read back from
+                     <profile>/DevToolsActivePort by save_session_from_browser), profile ~/.geni-mcp/chrome-profiles/<acct> (0700)
 tests/             — offline (mocked HTTP, synthetic fixtures in tests/fixtures.py); `-m live` = read-only smoke tests
 ```
 
@@ -42,6 +43,13 @@ tests/             — offline (mocked HTTP, synthetic fixtures in tests/fixture
 - An already-running `geni` MCP process keeps the code it started with — restart the Claude session after code changes.
 
 ## Gotchas
+
+- **Clear every form a save changes.** Forms are cached 5 min; after a POST that changes a profile through another
+  page (e.g. the Source Assistant), drop that profile's `/profile/edit_basics/{id}` too, or the next edit posts the
+  stale form back and undoes the save. The rate-limit state file is written atomically (temp + `os.replace`).
+- The Chromium debug port has no authentication: anything local that can reach it can read the geni.com cookies.
+  geni-auth-browser therefore uses a random port (not a fixed one); on a shared machine, close the login window
+  after save_session_from_browser.
 
 - **No edit permission = 302 → `/error`** (200, `#errorExplanation` "You don't have permission to view this page").
   Seen 2026-12-01 on a profile this account added but its subject later claimed: the profile page
@@ -105,8 +113,9 @@ take it from the GET of the same form page (also exposed as `Tr8n.csrfToken` in 
   `settings[send_bday_notifications]` checkbox — no LabelMaker placeholder values in this form (verified 2026-11-30).
 - Dates: `page_profile[{birth,baptism,death,burial}_date][range|month|day|year|circa|end_month|end_day|end_year|end_circa]`
   — `range` = exact|before|after|between; `circa` boolean.
-- Places: `{birth,baptism,death,burial,current_residence}_location[place_name|street_address1..3|city|postal_code|
-  county|state|country|latitude|longitude]`.
+- Places: `{birth,baptism,death,burial}_location[place_name|street_address1..3|city|postal_code|
+  county|state|country|latitude|longitude]`; residence is `current_residence[…]` (no `_location`, re-checked live
+  2026-12-07 after a review claimed otherwise).
 - Also: `page_profile[occupation]`, `page_profile[cause_of_death]`, `locked_fields`, `unlocked_fields`, `redirect_tab`.
 
 - **Visible boxes are unnamed — direct POSTs only need the named fields** (checked raw HTML 2026-11-30):
