@@ -78,6 +78,8 @@ def main() -> int:
 
     profile = _profile_dir(account)
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkdir's mode applies only when it creates the folder; tighten profiles made by older versions too.
+    os.chmod(profile, 0o700)
 
     if (chromium := find_chromium()) is None:
         print(

@@ -18,6 +18,7 @@ from typing import Any, Literal, TypedDict
 
 from bs4 import BeautifulSoup
 from curl_cffi.requests import Response
+from curl_cffi.requests.exceptions import RequestException
 from mcp.server.mcpserver.exceptions import ToolError
 from tenacity import (AsyncRetrying, RetryError, retry_if_exception_type, retry_if_result, stop_after_attempt,
                       stop_after_delay, wait_fixed)
@@ -756,11 +757,13 @@ class GeniAPI:
 
         result = plan | {"saved": True}
         if action == "reject" or plan["changes"]:
-            resp = await self.client.post_form(before.action, after.pairs)
-            self.client.invalidate_form(path)
-            # The save changed the profile, so the cached Edit Basics form (read by the living check) is stale; a
-            # burial-place edit posting that old form back would undo what was just accepted.
-            self.client.invalidate_form(f"/profile/edit_basics/{review['profile_id']}")
+            try:
+                resp = await self.client.post_form(before.action, after.pairs)
+            finally:
+                # The save may have changed the profile even if its response was lost, so both cached forms are
+                # stale; a burial-place edit posting the old Edit Basics form back would undo what was accepted.
+                self.client.invalidate_form(path)
+                self.client.invalidate_form(f"/profile/edit_basics/{review['profile_id']}")
             if resp.status_code not in (200, 302, 303):
                 raise GeniHTTPError(f"Source Assistant save failed (HTTP {resp.status_code}): "
                                     f"{_form_errors(resp.text)}")
@@ -1360,7 +1363,7 @@ class GeniAPI:
                 raise ToolError(f"unexpected merge target on Geni's compare page: {merge_path}")
             resp = await self.client.post_form(merge_path, [("authenticity_token", await self.client.csrf_token()),
                                                             ("return", "")])
-        except (ToolError, GeniHTTPError) as e:
+        except (ToolError, GeniHTTPError, RequestException) as e:
             raise ToolError(f"merging placeholder {placeholder_id} into {child_id} failed: {e}. {recovery}") from e
         location = resp.headers.get("location")
         result = plan | {"saved": True, "placeholder_id": placeholder_id, "parent_union_id": parent_union,
@@ -1371,7 +1374,7 @@ class GeniAPI:
 
         try:
             after = await self.deletable_relationships(child_id)
-        except (ToolError, GeniHTTPError) as e:
+        except (ToolError, GeniHTTPError, RequestException) as e:
             raise ToolError(f"the merge was POSTed (HTTP {resp.status_code} → {location}) but re-reading {child_id}'s "
                             f"links failed: {e}. {recovery}") from e
         now = [c for c in after["connections"] if c["role"] == "child"]
@@ -1410,12 +1413,14 @@ def _replace_file(path: Path, data: bytes) -> None:
     (created exclusively, never through a link) and rename it into place."""
     if path.is_symlink():
         raise ToolError(f"{path} is a link; refusing to write through it")
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as tmp:
-        tmp.write(data)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.replace(tmp.name, path)
-    except OSError:
-        Path(tmp.name).unlink(missing_ok=True)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        # Covers a failed write or close (e.g. a full disk), not only a failed rename.
+        Path(tmp).unlink(missing_ok=True)
         raise
 
 
